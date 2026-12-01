@@ -1,6 +1,9 @@
 # Sunnypatch — a pocket garden
 
-[![make.fun](https://make.fun/badge/best-gardening-game-20261201-2200.svg)](https://make.fun/bounty/best-gardening-game-20261201-2200?utm_source=github&utm_medium=readme&utm_campaign=best-gardening-game-20261201-2200)
+[![make.fun · best-gardening-game-20261201-2200](https://make.fun/badge/best-gardening-game-20261201-2200.svg)](https://make.fun/bounty/best-gardening-game-20261201-2200?utm_source=github&utm_medium=readme&utm_campaign=best-gardening-game-20261201-2200)
+[![make.fun · best-gardening-game-20261201-2200/xuldqi/sunnypatch](https://make.fun/badge/best-gardening-game-20261201-2200/xuldqi/sunnypatch.svg)](https://make.fun/bounty/best-gardening-game-20261201-2200?utm_source=github&utm_medium=readme&utm_campaign=best-gardening-game-20261201-2200)
+[![make.fun · best-gardening-game-20261201-2200/xuldqi/sunnypatch rank](https://make.fun/badge/best-gardening-game-20261201-2200/xuldqi/sunnypatch/rank.svg)](https://make.fun/bounty/best-gardening-game-20261201-2200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-gardening-game-20261201-2200)
+[![make.fun · best-gardening-game-20261201-2200/xuldqi/sunnypatch reward](https://make.fun/badge/best-gardening-game-20261201-2200/xuldqi/sunnypatch/reward.svg)](https://make.fun/bounty/best-gardening-game-20261201-2200?utm_source=github&utm_medium=readme&utm_campaign=best-gardening-game-20261201-2200)
 
 This build session opened at 2026-12-02 06:05 CST, after the competition opened at 06:00 CST, so the work here satisfies the thinking_in_window rule. The game is the same one as the pre-opening draft — same rules, same numbers — only the code was rewritten from scratch inside this session.
 
