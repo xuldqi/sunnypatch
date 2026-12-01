@@ -1,94 +1,125 @@
-// Sunnypatch — the garden itself: beds, crops, water, pests, orders, the shop
-// and the season. No drawing here, no input here: main.js calls applyTool and
-// applyUi for clicks, step() advances the day, and render.js paints the state.
-//
-// A day is DAY_SECONDS of play. Crops grow only while their bed is moist;
-// at dawn moisture drops, ready crops age toward withering, the sprinkler
-// (if bought) waters everything, and a new market order arrives. Twelve days
-// make the season; banking GOAL_COINS by the last dawn wins it.
+// Sunnypatch — the whole garden simulation: beds, crops, water, aphids,
+// market orders, upgrades, and the twelve-day season. Pure rules, no
+// drawing and no sound here, so it can be driven headless too.
 import {
-  BIG_CAN_CAPACITY, CAN_CAPACITY, COMPOST_VALUE, CROP_ORDER, CROPS, DAYS_PER_SEASON,
-  DAY_SECONDS, EXTRA_PLOTS, FERTILIZER_PRICE, GOAL_COINS, MAX_MOISTURE, PEST_EVERY_SECONDS,
-  PEST_YIELD, READY_DAYS_BEFORE_WITHER, SEASONS, SPRAY_PRICE, START_COINS, START_PLOTS,
-  TOTAL_DAYS, UPGRADES,
+  CROPS,
+  CROP_BY_ID,
+  CROP_ORDER,
+  UPGRADES,
+  START_COINS,
+  CAN_CAPACITY,
+  BIG_CAN_CAPACITY,
+  MAX_MOISTURE,
+  READY_DAYS_BEFORE_WITHER,
+  PEST_EVERY_SECONDS,
+  PEST_YIELD,
+  FERTILIZER_PRICE,
+  SPRAY_PRICE,
+  COMPOST_VALUE,
+  GOAL_COINS,
+  TOTAL_DAYS,
+  DAY_SECONDS,
+  START_PLOTS,
+  EXTRA_PLOTS,
 } from './config.js';
 
-export const EVENT_TILL = 1 << 0;
-export const EVENT_PLANT = 1 << 1;
-export const EVENT_WATER = 1 << 2;
-export const EVENT_HARVEST = 1 << 3;
-export const EVENT_COIN = 1 << 4;
-export const EVENT_PEST = 1 << 5;
-export const EVENT_WITHER = 1 << 6;
-export const EVENT_ORDER = 1 << 7;
-export const EVENT_WIN = 1 << 8;
-export const EVENT_OVER = 1 << 9;
+export const EVENT_TILL = 1;
+export const EVENT_PLANT = 2;
+export const EVENT_WATER = 4;
+export const EVENT_HARVEST = 8;
+export const EVENT_COIN = 16;
+export const EVENT_PEST = 32;
+export const EVENT_WITHER = 64;
+export const EVENT_ORDER = 128;
+export const EVENT_WIN = 256;
+export const EVENT_OVER = 512;
 
-/** Garden geometry, shared with render.js and its hit test. */
-export const GARDEN = { x: 36, y: 96, cols: 4, rows: 4, w: 196, h: 118, gapX: 14, gapY: 14 };
-export const POND_RECT = { x: 36, y: 640, w: 250, h: 116 };
-export const COMPOST_RECT = { x: 300, y: 640, w: 130, h: 116 };
+export const GARDEN = { x: 36, y: 96, cols: 4, rows: 4, plotWidth: 196, plotHeight: 118, colGap: 14, rowGap: 14 };
+export const POND_RECT = { x: 36, y: 640, width: 250, height: 116 };
+export const COMPOST_RECT = { x: 300, y: 640, width: 130, height: 116 };
 
-export function plotRect(index) {
-  const col = index % GARDEN.cols;
-  const row = Math.floor(index / GARDEN.cols);
-  return {
-    x: GARDEN.x + col * (GARDEN.w + GARDEN.gapX),
-    y: GARDEN.y + row * (GARDEN.h + GARDEN.gapY),
-    w: GARDEN.w,
-    h: GARDEN.h,
-  };
+export function plotRect(i) {
+  const col = i % 4;
+  const row = Math.floor(i / 4);
+  return { x: 36 + col * 210, y: 96 + row * 132, width: 196, height: 118 };
 }
 
-export function seasonOf(day) {
-  return Math.min(SEASONS.length - 1, Math.floor((day - 1) / DAYS_PER_SEASON));
+export function seasonIndex(day) {
+  return Math.min(Math.floor((day - 1) / 4), 3);
 }
 
-export function cropSellPrice(cropId, day) {
-  const crop = CROPS[cropId];
-  return crop.sell + (crop.season === seasonOf(day) ? 2 : 0);
+export function cropSellPrice(crop, day) {
+  return crop.sell + (crop.season === seasonIndex(day) ? 2 : 0);
 }
 
-function emptySeeds() {
-  const seeds = {};
-  for (const id of CROP_ORDER) seeds[id] = 0;
-  return seeds;
-}
-
-function freshPlot() {
-  return { tilled: false, crop: null, growth: 0, moisture: 0, pest: false, readyDays: 0, withered: false };
+function freshPlot(tilled) {
+  return { tilled, crop: null, growth: 0, moisture: 0, pest: false, readyDays: 0, withered: false };
 }
 
 export function createWorld(random) {
-  let orderSeq = 0;
-  const state = {};
+  const state = {
+    orderSeq: 0,
+    day: 1,
+    dayTime: 0,
+    coins: START_COINS,
+    earned: 0,
+    water: CAN_CAPACITY,
+    canMax: CAN_CAPACITY,
+    seeds: {},
+    harvest: {},
+    fertilizer: 1,
+    spray: 1,
+    plots: [],
+    upgrades: { beds: false, can: false, sprinkler: false, scarecrow: false },
+    orders: [],
+    stats: { planted: 0, harvested: 0, sold: 0, ordersDone: 0 },
+    selectedTool: 'hoe',
+    message: 'Till a bed, plant a seed, keep it watered.',
+    messageAt: 0,
+    pestTimer: PEST_EVERY_SECONDS * 0.7,
+    over: false,
+    won: false,
+    elapsed: 0,
+  };
+  for (const c of CROPS) {
+    state.seeds[c.id] = 0;
+    state.harvest[c.id] = 0;
+  }
 
   function newOrder() {
-    const crop = random.pick(CROP_ORDER);
+    const crop = random.pick(CROPS);
     const qty = random.int(2, 4);
     const reward = Math.round(qty * cropSellPrice(crop, state.day) * 1.5);
-    orderSeq += 1;
-    return { id: orderSeq, crop, qty, reward, dueDay: Math.min(state.day + 2, TOTAL_DAYS) };
+    state.orderSeq += 1;
+    state.orders.push({
+      id: state.orderSeq,
+      crop: crop.id,
+      qty,
+      reward,
+      dueDay: Math.min(state.day + 2, TOTAL_DAYS),
+    });
   }
 
   function reset() {
-    orderSeq = 0;
+    state.orderSeq = 0;
     state.day = 1;
     state.dayTime = 0;
     state.coins = START_COINS;
     state.earned = 0;
     state.water = CAN_CAPACITY;
     state.canMax = CAN_CAPACITY;
-    state.seeds = emptySeeds();
+    for (const c of CROPS) {
+      state.seeds[c.id] = 0;
+      state.harvest[c.id] = 0;
+    }
     state.seeds.radish = 2;
     state.seeds.lettuce = 1;
-    state.harvest = emptySeeds();
     state.fertilizer = 1;
     state.spray = 1;
     state.plots = [];
-    for (let i = 0; i < START_PLOTS + EXTRA_PLOTS; i++) state.plots.push(freshPlot());
+    for (let i = 0; i < 16; i++) state.plots.push(freshPlot(false));
     state.upgrades = { beds: false, can: false, sprinkler: false, scarecrow: false };
-    state.orders = [newOrder(), newOrder(), newOrder()];
+    state.orders = [];
     state.stats = { planted: 0, harvested: 0, sold: 0, ordersDone: 0 };
     state.selectedTool = 'hoe';
     state.message = 'Till a bed, plant a seed, keep it watered.';
@@ -97,11 +128,9 @@ export function createWorld(random) {
     state.over = false;
     state.won = false;
     state.elapsed = 0;
-  }
-
-  function say(message) {
-    state.message = message;
-    state.messageAt = state.elapsed;
+    newOrder();
+    newOrder();
+    newOrder();
   }
 
   function plotCount() {
@@ -113,49 +142,56 @@ export function createWorld(random) {
   }
 
   function isReady(plot) {
-    return plot.crop !== null && plot.growth >= 1 && !plot.withered;
+    return !!plot.crop && plot.growth >= 1 && !plot.withered;
   }
 
   function growthRate(plot) {
-    if (!plot.crop || plot.withered) return 0;
-    if (plot.moisture <= 0) return 0;
-    const crop = CROPS[plot.crop];
+    if (!plot.crop || plot.withered || plot.moisture <= 0) return 0;
+    const crop = CROP_BY_ID[plot.crop];
     let rate = 1 / (crop.days * DAY_SECONDS);
-    if (crop.season === seasonOf(state.day)) rate *= 1.33;
+    if (crop.season === seasonIndex(state.day)) rate *= 1.33;
     if (plot.pest) rate *= 0.5;
     return rate;
   }
 
   function spawnPest() {
     if (state.upgrades.scarecrow) return 0;
-    const candidates = activePlots().filter((p) => p.crop && !p.pest && !p.withered);
+    const plots = activePlots();
+    const candidates = [];
+    for (let i = 0; i < plots.length; i++) {
+      const p = plots[i];
+      if (p.crop && !p.pest && !p.withered) candidates.push(i);
+    }
     if (candidates.length === 0) return 0;
-    random.pick(candidates).pest = true;
-    say('Aphids! Spray the crawling bed before they eat the crop.');
+    const i = random.pick(candidates);
+    state.plots[i].pest = true;
+    state.message = 'Aphids! Spray the crawling bed before they eat the crop.';
     return EVENT_PEST;
   }
 
   function dawn() {
     let events = 0;
-    for (const plot of activePlots()) {
-      plot.moisture = Math.max(0, plot.moisture - 1);
-      if (isReady(plot)) {
-        plot.readyDays += 1;
-        if (plot.readyDays > READY_DAYS_BEFORE_WITHER) {
-          plot.withered = true;
-          plot.crop = null;
-          plot.growth = 0;
+    const plots = activePlots();
+    for (const p of plots) p.moisture = Math.max(0, p.moisture - 1);
+    for (const p of plots) {
+      if (isReady(p)) {
+        p.readyDays += 1;
+        if (p.readyDays > READY_DAYS_BEFORE_WITHER) {
+          p.withered = true;
+          p.crop = null;
+          p.growth = 0;
+          p.readyDays = 0;
           events |= EVENT_WITHER;
         }
       }
     }
     if (state.upgrades.sprinkler) {
-      for (const plot of activePlots()) if (plot.tilled) plot.moisture = MAX_MOISTURE;
+      for (const p of plots) if (p.tilled) p.moisture = MAX_MOISTURE;
     }
     state.day += 1;
     state.dayTime = 0;
     state.orders = state.orders.filter((o) => o.dueDay >= state.day);
-    while (state.orders.length < 3 && state.day <= TOTAL_DAYS) state.orders.push(newOrder());
+    while (state.orders.length < 3 && state.day <= TOTAL_DAYS) newOrder();
     if (state.orders.length > 0) events |= EVENT_ORDER;
     if (state.day > TOTAL_DAYS) {
       state.over = true;
@@ -170,9 +206,9 @@ export function createWorld(random) {
     let events = 0;
     state.elapsed += dt;
     state.dayTime += dt / DAY_SECONDS;
-    for (const plot of activePlots()) {
-      if (plot.crop && !plot.withered && plot.growth < 1) {
-        plot.growth = Math.min(1, plot.growth + growthRate(plot) * dt);
+    for (const p of activePlots()) {
+      if (p.crop && !p.withered && p.growth < 1) {
+        p.growth = Math.min(1, p.growth + growthRate(p) * dt);
       }
     }
     state.pestTimer -= dt;
@@ -184,214 +220,220 @@ export function createWorld(random) {
     return events;
   }
 
-  /** One click on a bed with the selected tool. Returns an event bitmask. */
   function applyTool(index) {
     if (state.over) return 0;
     const plot = state.plots[index];
     if (!plot || index >= plotCount()) return 0;
-    const tool = state.selectedTool;
     if (plot.withered) {
-      state.plots[index] = freshPlot();
+      state.plots[index] = freshPlot(false);
       state.coins += COMPOST_VALUE;
       state.earned += COMPOST_VALUE;
-      say(`Cleared the withered bed. +${COMPOST_VALUE} coin of compost.`);
+      state.message = 'Cleared the withered bed. +1 coin of compost.';
       return EVENT_COIN;
     }
+    const tool = state.selectedTool;
     if (tool === 'hoe') {
       if (plot.tilled) {
-        say('Already tilled. Pick a seed and plant it.');
+        state.message = 'Already tilled. Pick a seed and plant it.';
         return 0;
       }
       plot.tilled = true;
       plot.moisture = 0;
-      say('Bed tilled. Now plant a seed.');
+      state.message = 'Bed tilled. Now plant a seed.';
       return EVENT_TILL;
-    }
-    if (tool.startsWith('seed:')) {
-      const crop = tool.slice(5);
-      if (!plot.tilled) {
-        say('Till the bed with the hoe first.');
-        return 0;
-      }
-      if (plot.crop) {
-        say('Something already grows here.');
-        return 0;
-      }
-      if (state.seeds[crop] <= 0) {
-        say(`No ${CROPS[crop].name} seeds left — buy some in the shop.`);
-        return 0;
-      }
-      state.seeds[crop] -= 1;
-      plot.crop = crop;
-      plot.growth = 0;
-      plot.readyDays = 0;
-      state.stats.planted += 1;
-      say(`${CROPS[crop].name} planted. Keep it watered and it will be ready in ${CROPS[crop].days} days.`);
-      return EVENT_PLANT;
     }
     if (tool === 'can') {
       if (!plot.tilled) {
-        say('Nothing to water on untilled grass.');
+        state.message = 'Nothing to water on untilled grass.';
         return 0;
       }
       if (state.water <= 0) {
-        say('The can is empty — refill it at the pond.');
+        state.message = 'The can is empty — refill it at the pond.';
         return 0;
       }
       if (plot.moisture >= MAX_MOISTURE) {
-        say('This bed is soaked already.');
+        state.message = 'This bed is soaked already.';
         return 0;
       }
       state.water -= 1;
       plot.moisture = Math.min(MAX_MOISTURE, plot.moisture + 1);
-      say(plot.crop ? `Watered the ${CROPS[plot.crop].name}.` : 'Watered the bed.');
+      state.message = plot.crop ? `Watered the ${CROP_BY_ID[plot.crop].name}.` : 'Watered the bed.';
       return EVENT_WATER;
     }
     if (tool === 'fertilizer') {
       if (!plot.crop || plot.withered) {
-        say('Fertilizer only helps a growing crop.');
+        state.message = 'Fertilizer only helps a growing crop.';
         return 0;
       }
       if (state.fertilizer <= 0) {
-        say('No fertilizer left — buy some in the shop.');
+        state.message = 'No fertilizer left — buy some in the shop.';
         return 0;
       }
       state.fertilizer -= 1;
       plot.growth = Math.min(1, plot.growth + 0.25);
-      say('Fertilizer! The crop jumps ahead.');
+      state.message = 'Fertilizer! The crop jumps ahead.';
       return EVENT_PLANT;
     }
     if (tool === 'spray') {
       if (!plot.pest) {
-        say('No aphids on this bed.');
+        state.message = 'No aphids on this bed.';
         return 0;
       }
       if (state.spray <= 0) {
-        say('No spray left — buy some in the shop.');
+        state.message = 'No spray left — buy some in the shop.';
         return 0;
       }
       state.spray -= 1;
       plot.pest = false;
-      say('Aphids gone. The crop can breathe again.');
+      state.message = 'Aphids gone. The crop can breathe again.';
+      return EVENT_PLANT;
+    }
+    const crop = CROP_BY_ID[tool];
+    if (crop) {
+      if (!plot.tilled) {
+        state.message = 'Till the bed with the hoe first.';
+        return 0;
+      }
+      if (plot.crop) {
+        state.message = 'Something already grows here.';
+        return 0;
+      }
+      if (state.seeds[crop.id] <= 0) {
+        state.message = `No ${crop.name} seeds left — buy some in the shop.`;
+        return 0;
+      }
+      state.seeds[crop.id] -= 1;
+      plot.crop = crop.id;
+      plot.growth = 0;
+      plot.readyDays = 0;
+      state.stats.planted += 1;
+      state.message = `${crop.name} planted. Keep it watered and it will be ready in ${crop.days} days.`;
       return EVENT_PLANT;
     }
     return 0;
   }
 
-  /** A click on a ready bed always harvests, whatever tool is held. */
   function harvest(index) {
     if (state.over) return 0;
     const plot = state.plots[index];
     if (!plot || !isReady(plot)) return 0;
-    const crop = plot.crop;
-    const units = plot.pest ? 1 : 2;
-    state.harvest[crop] += units;
-    state.stats.harvested += units;
-    state.plots[index] = { ...freshPlot(), tilled: true };
-    say(`Harvested ${units} ${CROPS[crop].name}${units > 1 ? 's' : ''}. Sell them, or fill a market order.`);
+    const crop = CROP_BY_ID[plot.crop];
+    const amount = plot.pest ? Math.round(2 * PEST_YIELD) : 2;
+    state.harvest[crop.id] += amount;
+    state.stats.harvested += amount;
+    state.plots[index] = freshPlot(true);
+    state.message = `Harvested ${amount} ${crop.name}${amount > 1 ? 's' : ''}. Sell them, or fill a market order.`;
     return EVENT_HARVEST;
   }
 
   function refillCan() {
     if (state.over) return 0;
     if (state.water >= state.canMax) {
-      say('The can is already full.');
+      state.message = 'The can is already full.';
       return 0;
     }
     state.water = state.canMax;
-    say('Can refilled at the pond.');
+    state.message = 'Can refilled at the pond.';
     return EVENT_WATER;
   }
 
-  function buySeed(crop) {
+  function buySeed(cropId) {
     if (state.over) return 0;
-    const price = CROPS[crop].seed;
-    if (state.coins < price) {
-      say(`A ${CROPS[crop].name} seed costs ${price} coins — not enough yet.`);
+    const crop = CROP_BY_ID[cropId];
+    if (!crop) return 0;
+    if (state.coins < crop.seed) {
+      state.message = `A ${crop.name} seed costs ${crop.seed} coins — not enough yet.`;
       return 0;
     }
-    state.coins -= price;
-    state.seeds[crop] += 1;
-    say(`Bought a ${CROPS[crop].name} seed.`);
+    state.coins -= crop.seed;
+    state.seeds[crop.id] += 1;
+    state.message = `Bought a ${crop.name} seed.`;
     return EVENT_COIN;
   }
 
   function buySupply(kind) {
     if (state.over) return 0;
-    const price = kind === 'fertilizer' ? FERTILIZER_PRICE : SPRAY_PRICE;
+    const price = kind === 'fertilizer' ? FERTILIZER_PRICE : kind === 'spray' ? SPRAY_PRICE : 0;
+    if (!price) return 0;
     if (state.coins < price) {
-      say(`Not enough coins for ${kind}.`);
+      state.message = `Not enough coins for ${kind}.`;
       return 0;
     }
     state.coins -= price;
     if (kind === 'fertilizer') state.fertilizer += 1;
     else state.spray += 1;
-    say(`Bought ${kind}.`);
+    state.message = `Bought ${kind}.`;
     return EVENT_COIN;
   }
 
   function sellAll() {
     if (state.over) return 0;
+    let qty = 0;
     let total = 0;
-    let count = 0;
-    for (const id of CROP_ORDER) {
-      const n = state.harvest[id];
+    for (const crop of CROPS) {
+      const n = state.harvest[crop.id];
       if (n > 0) {
-        total += n * cropSellPrice(id, state.day);
-        count += n;
-        state.harvest[id] = 0;
+        qty += n;
+        total += n * cropSellPrice(crop, state.day);
       }
     }
-    if (count === 0) {
-      say('Nothing to sell — harvest a ripe crop first.');
+    if (qty === 0) {
+      state.message = 'Nothing to sell — harvest a ripe crop first.';
       return 0;
     }
+    for (const crop of CROPS) state.harvest[crop.id] = 0;
     state.coins += total;
     state.earned += total;
-    state.stats.sold += count;
-    say(`Sold ${count} crops for ${total} coins.`);
+    state.stats.sold += qty;
+    state.message = `Sold ${qty} crops for ${total} coins.`;
     return EVENT_COIN;
   }
 
-  function deliverOrder(orderId) {
-    if (state.over) return 0;
-    const order = state.orders.find((o) => o.id === orderId);
+  function deliverOrder(id) {
+    const order = state.orders.find((o) => o.id === id);
     if (!order) return 0;
-    if (state.harvest[order.crop] < order.qty) {
-      say(`Need ${order.qty} ${CROPS[order.crop].name} — you have ${state.harvest[order.crop]}.`);
+    const crop = CROP_BY_ID[order.crop];
+    const have = state.harvest[order.crop];
+    if (have < order.qty) {
+      state.message = `Need ${order.qty} ${crop.name} — you have ${have}.`;
       return 0;
     }
     state.harvest[order.crop] -= order.qty;
     state.coins += order.reward;
     state.earned += order.reward;
     state.stats.ordersDone += 1;
-    state.orders = state.orders.filter((o) => o.id !== orderId);
-    say(`Order filled! +${order.reward} coins.`);
+    state.orders = state.orders.filter((o) => o.id !== id);
+    state.message = `Order filled! +${order.reward} coins.`;
     return EVENT_COIN | EVENT_ORDER;
   }
 
   function buyUpgrade(id) {
-    if (state.over) return 0;
-    const upgrade = UPGRADES.find((u) => u.id === id);
-    if (!upgrade || state.upgrades[id]) return 0;
-    if (state.coins < upgrade.cost) {
-      say(`${upgrade.name} costs ${upgrade.cost} coins — not yet.`);
+    const up = UPGRADES.find((u) => u.id === id);
+    if (!up || state.upgrades[id]) return 0;
+    if (state.coins < up.price) {
+      state.message = `${up.name} costs ${up.price} coins — not yet.`;
       return 0;
     }
-    state.coins -= upgrade.cost;
+    state.coins -= up.price;
     state.upgrades[id] = true;
     if (id === 'can') {
       state.canMax = BIG_CAN_CAPACITY;
       state.water = BIG_CAN_CAPACITY;
     }
     if (id === 'sprinkler') {
-      for (const plot of activePlots()) if (plot.tilled) plot.moisture = MAX_MOISTURE;
+      for (const p of activePlots()) if (p.tilled) p.moisture = MAX_MOISTURE;
     }
-    say(`${upgrade.name} bought. ${upgrade.desc}.`);
+    state.message = `${up.name} bought. ${up.desc}`;
     return EVENT_COIN;
   }
 
+  function endDay() {
+    if (state.over) return 0;
+    return dawn();
+  }
+
   reset();
+
   return {
     state,
     reset,
@@ -405,11 +447,12 @@ export function createWorld(random) {
     deliverOrder,
     buyUpgrade,
     plotCount,
+    activePlots,
     isReady,
-    seasonOf: () => seasonOf(state.day),
-    endDay() {
-      if (state.over) return 0;
-      return dawn();
-    },
+    seasonOf: (day) => seasonIndex(day === undefined ? state.day : day),
+    endDay,
+    spawnPest,
+    dawn,
+    growthRate,
   };
 }

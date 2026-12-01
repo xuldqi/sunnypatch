@@ -1,39 +1,35 @@
-// Tiny WebAudio bleeps, no files: a pluck for planting, a splash for water,
-// a chime for harvest, a low thud for wither, a little arpeggio for a win.
-// Sound stays off until the first click, and M mutes it.
+// Sunnypatch — tiny synthesized sound effects through WebAudio. No audio
+// files, no network: every blip is an oscillator with a short envelope.
 export function createAudio() {
-  let context = null;
+  let ctx = null;
   let muted = false;
 
   function ensure() {
-    if (!context) {
-      try {
-        const Ctor = window.AudioContext ?? window.webkitAudioContext;
-        if (!Ctor) return null;
-        context = new Ctor();
-      } catch {
-        return null;
-      }
+    if (!ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      ctx = new AC();
     }
-    if (context.state === 'suspended') context.resume().catch(() => {});
-    return context;
+    if (ctx.state === 'suspended') ctx.resume();
+    return ctx;
   }
 
   function tone(freq, seconds, type, gain, when = 0) {
     if (muted) return;
-    const ctx = ensure();
-    if (!ctx) return;
-    const start = ctx.currentTime + when;
-    const osc = ctx.createOscillator();
-    const amp = ctx.createGain();
+    const c = ensure();
+    if (!c) return;
+    const t0 = c.currentTime + when;
+    const osc = c.createOscillator();
+    const g = c.createGain();
     osc.type = type;
-    osc.frequency.setValueAtTime(freq, start);
-    amp.gain.setValueAtTime(0, start);
-    amp.gain.linearRampToValueAtTime(gain, start + 0.012);
-    amp.gain.exponentialRampToValueAtTime(0.0001, start + seconds);
-    osc.connect(amp).connect(ctx.destination);
-    osc.start(start);
-    osc.stop(start + seconds + 0.05);
+    osc.frequency.setValueAtTime(freq, t0);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(gain, t0 + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + seconds + 0.05);
+    osc.connect(g);
+    g.connect(c.destination);
+    osc.start(t0);
+    osc.stop(t0 + seconds + 0.05);
   }
 
   return {
@@ -44,6 +40,10 @@ export function createAudio() {
       muted = !muted;
       return muted;
     },
+    isMuted() {
+      return muted;
+    },
+    tone,
     till() {
       tone(180, 0.09, 'triangle', 0.12);
       tone(120, 0.12, 'triangle', 0.1, 0.05);

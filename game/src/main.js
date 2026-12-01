@@ -1,82 +1,77 @@
-// Boot and the one loop: clicks are read every frame, the garden advances in
-// fixed 1/60 s steps (several in a slow frame, none in a fast one), and the
-// renderer paints what is there. The game moves between five screens: title,
-// play, paused, season won and season over.
-//
-// ?seed=N fixes the garden. ?shot=start|plant|harvest|end (with &seed=N)
-// stages that scene instead of running the loop, paints it twice and sets
-// window.__shotReady for a screenshot.
+// Sunnypatch — entry point: wires input, world, renderer and audio
+// together, runs the frame loop, and stages the four screenshot scenes
+// when ?shot= is present.
 import { BEST_KEY, STEP } from './config.js';
 import { createRandom } from './random.js';
-import { createWorld } from './world.js';
 import {
-  ACTION_CLICK, ACTION_CONFIRM, ACTION_END_DAY, ACTION_MUTE, ACTION_PAUSE,
   createInput,
+  ACTION_CONFIRM,
+  ACTION_END_DAY,
+  ACTION_PAUSE,
+  ACTION_MUTE,
+  ACTION_CLICK,
 } from './input.js';
-import { createAudio } from './audio.js';
 import {
-  SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN,
-  createRenderer, hitTest,
-} from './render.js';
+  createWorld,
+  EVENT_TILL,
+  EVENT_PLANT,
+  EVENT_WATER,
+  EVENT_HARVEST,
+  EVENT_COIN,
+  EVENT_PEST,
+  EVENT_WITHER,
+  EVENT_ORDER,
+  EVENT_WIN,
+  EVENT_OVER,
+} from './world.js';
+import { createRenderer, SCREEN_TITLE, SCREEN_PLAY, SCREEN_PAUSED, SCREEN_WIN, SCREEN_OVER } from './render.js';
+import { createAudio } from './audio.js';
 import { stageShot } from './shots.js';
 
-/** The longest frame the loop catches up on; a longer stall is dropped. */
+const canvas = document.getElementById('game');
+const statusEl = document.getElementById('status');
+const params = new URLSearchParams(location.search);
+const seedParam = params.get('seed');
+const shotParam = params.get('shot');
 const MAX_FRAME = 0.25;
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
-
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
-const audio = createAudio();
-
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
-}
-
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best season then lasts one visit.
-  }
+function randomSeed() {
+  return Math.floor(Math.random() * 2 ** 32);
 }
 
 function runShot(name) {
+  const seed = seedParam === null ? randomSeed() : Number(seedParam);
+  const world = createWorld(createRandom(seed));
   const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
+  const renderer = createRenderer(canvas);
+  renderer.draw(world, scene.screen, scene.best);
+  renderer.draw(world, scene.screen, scene.best);
+  window.__shotReady = true;
 }
 
 function runGame() {
   const input = createInput(canvas);
+  const renderer = createRenderer(canvas);
+  const audio = createAudio();
+  const world = createWorld(createRandom(randomSeed()));
   let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
+  let best = 0;
+  try {
+    best = Number(localStorage.getItem(BEST_KEY)) || 0;
+  } catch {
+    best = 0;
+  }
+  let acc = 0;
   let last = performance.now();
 
-  function announce(message) {
-    status.textContent = message;
+  function announce(msg) {
+    if (statusEl) statusEl.textContent = msg;
   }
 
   function startGame() {
     audio.unlock();
     world.reset();
-    accumulator = 0;
+    acc = 0;
     screen = SCREEN_PLAY;
     announce('Playing. Till a bed, plant a seed, keep it watered.');
   }
@@ -85,16 +80,21 @@ function runGame() {
     screen = world.state.won ? SCREEN_WIN : SCREEN_OVER;
     if (world.state.earned > best) {
       best = world.state.earned;
-      saveBest(best);
+      try {
+        localStorage.setItem(BEST_KEY, String(best));
+      } catch {
+        // best score is a nicety; a blocked store must not break the game.
+      }
     }
-    announce(world.state.won
-      ? `A season well grown. ${world.state.earned} coins banked. Best ${best}.`
-      : `The season ends. ${world.state.earned} coins banked. Best ${best}.`);
+    if (world.state.won) {
+      announce(`A season well grown. ${world.state.earned} coins banked. Best ${best}.`);
+    } else {
+      announce(`The season ends. ${world.state.earned} coins banked. Best ${best}.`);
+    }
   }
 
-  /** One click: a bed, the pond, or a sidebar button. Returns audio events. */
   function handleClick(point) {
-    const hit = hitTest(world.state, point.x, point.y);
+    const hit = renderer.hitTest(point, world);
     if (!hit) return 0;
     const s = world.state;
     if (hit.kind === 'plot') {
@@ -116,34 +116,38 @@ function runGame() {
   }
 
   function playEvents(events) {
-    // world.js event bits, in the same order as world.js defines them.
-    if (events & 1) audio.till();
-    if (events & 2) audio.plant();
-    if (events & 4) audio.water();
-    if (events & 8) audio.harvest();
-    if (events & 16) audio.coin();
-    if (events & 32) audio.pest();
-    if (events & 64) audio.wither();
-    if (events & 128) audio.order();
-    if (events & 256) audio.victory();
-    if (events & 512) audio.defeat();
+    if (events & EVENT_TILL) audio.till();
+    if (events & EVENT_PLANT) audio.plant();
+    if (events & EVENT_WATER) audio.water();
+    if (events & EVENT_HARVEST) audio.harvest();
+    if (events & EVENT_COIN) audio.coin();
+    if (events & EVENT_PEST) audio.pest();
+    if (events & EVENT_WITHER) audio.wither();
+    if (events & EVENT_ORDER) audio.order();
+    if (events & EVENT_WIN) audio.victory();
+    if (events & EVENT_OVER) audio.defeat();
   }
 
   function step() {
     if (screen !== SCREEN_PLAY) return;
     const events = world.step(STEP);
     playEvents(events);
+    if (events) announce(world.state.message);
     if (world.state.over) endSeason();
   }
 
   function handleActions(actions) {
     if (actions & ACTION_MUTE) {
-      const muted = audio.toggleMute();
-      announce(muted ? 'Sound off.' : 'Sound on.');
+      const off = audio.toggleMute();
+      announce(off ? 'Sound off.' : 'Sound on.');
     }
-    if (actions & ACTION_CONFIRM && screen !== SCREEN_PLAY) {
-      if (screen === SCREEN_TITLE || screen === SCREEN_WIN || screen === SCREEN_OVER) startGame();
-      else if (screen === SCREEN_PAUSED) screen = SCREEN_PLAY;
+    if ((actions & ACTION_CONFIRM) && screen !== SCREEN_PLAY) {
+      if (screen === SCREEN_TITLE || screen === SCREEN_WIN || screen === SCREEN_OVER) {
+        startGame();
+      } else if (screen === SCREEN_PAUSED) {
+        screen = SCREEN_PLAY;
+        announce('Playing.');
+      }
       input.takeClick();
       return;
     }
@@ -168,10 +172,14 @@ function runGame() {
     const click = input.takeClick();
     if (click) {
       audio.unlock();
-      playEvents(handleClick(click));
+      const events = handleClick(click);
+      playEvents(events);
+      if (events) announce(world.state.message);
     }
     if (actions & ACTION_END_DAY) {
-      playEvents(world.endDay());
+      const events = world.endDay();
+      playEvents(events);
+      if (events) announce(world.state.message);
       if (world.state.over) endSeason();
     }
     if (actions & ACTION_CLICK) input.takeClick();
@@ -179,19 +187,19 @@ function runGame() {
 
   function frame(now) {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    const dt = Math.min((now - last) / 1000, MAX_FRAME);
     last = now;
+    acc += dt;
     handleActions(input.takeActions());
-    if (screen === SCREEN_PLAY || screen === SCREEN_TITLE) {
-      while (accumulator >= STEP && screen === SCREEN_PLAY) {
+    if (screen === SCREEN_PLAY) {
+      while (acc >= STEP) {
         step();
-        accumulator -= STEP;
+        acc -= STEP;
       }
-      if (screen === SCREEN_TITLE) accumulator = 0;
     } else {
-      accumulator = 0;
+      acc = 0;
     }
-    renderer.draw(world.state, screen, best);
+    renderer.draw(world, screen, best);
   }
 
   document.addEventListener('visibilitychange', () => {
@@ -205,5 +213,5 @@ function runGame() {
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
+if (shotParam) runShot(shotParam);
 else runGame();

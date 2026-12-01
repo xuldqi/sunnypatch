@@ -1,77 +1,77 @@
-// Mouse and keyboard, read once a frame: the garden is played by clicking
-// beds and pressing 1-0 to pick a tool, Space to end the day, P to pause.
-import { CROP_ORDER } from './config.js';
+// Sunnypatch — keyboard and pointer input, collected into action bits
+// that the game loop takes and clears once per frame.
+export const ACTION_CONFIRM = 1;
+export const ACTION_END_DAY = 2;
+export const ACTION_PAUSE = 4;
+export const ACTION_MUTE = 8;
+export const ACTION_CLICK = 16;
 
-export const ACTION_CONFIRM = 1 << 0;
-export const ACTION_END_DAY = 1 << 1;
-export const ACTION_PAUSE = 1 << 2;
-export const ACTION_MUTE = 1 << 3;
-export const ACTION_CLICK = 1 << 4;
-
-/** Tool keys: 1 hoe, 2-7 the six seeds, 8 can, 9 fertilizer, 0 spray. */
 const TOOL_KEYS = {
-  Digit1: 'hoe',
-  Digit8: 'can',
-  Digit9: 'fertilizer',
-  Digit0: 'spray',
+  1: 'hoe',
+  2: 'radish',
+  3: 'lettuce',
+  4: 'carrot',
+  5: 'tomato',
+  6: 'sunflower',
+  7: 'pumpkin',
+  8: 'can',
+  9: 'fertilizer',
+  0: 'spray',
 };
-for (const id of CROP_ORDER) {
-  const cropKey = { radish: 'Digit2', lettuce: 'Digit3', carrot: 'Digit4', tomato: 'Digit5', sunflower: 'Digit6', pumpkin: 'Digit7' }[id];
-  TOOL_KEYS[cropKey] = `seed:${id}`;
-}
 
 export function createInput(canvas) {
   let actions = 0;
   let click = null;
-  let mouse = { x: 0, y: 0, seen: false, at: 0 };
   let tool = null;
+  const mouse = { x: 0, y: 0, seen: false, at: 0 };
 
-  function canvasPoint(event) {
-    const rect = canvas.getBoundingClientRect();
+  function toCanvas(e) {
+    const r = canvas.getBoundingClientRect();
     return {
-      x: ((event.clientX - rect.left) / rect.width) * canvas.width,
-      y: ((event.clientY - rect.top) / rect.height) * canvas.height,
+      x: (e.clientX - r.left) * (canvas.width / r.width),
+      y: (e.clientY - r.top) * (canvas.height / r.height),
     };
   }
 
-  canvas.addEventListener('pointermove', (event) => {
-    const p = canvasPoint(event);
-    mouse = { x: p.x, y: p.y, seen: true, at: performance.now() };
+  canvas.addEventListener('pointermove', (e) => {
+    const p = toCanvas(e);
+    mouse.x = p.x;
+    mouse.y = p.y;
+    mouse.seen = true;
+    mouse.at = performance.now();
   });
-  canvas.addEventListener('pointerdown', (event) => {
-    const p = canvasPoint(event);
-    mouse = { x: p.x, y: p.y, seen: true, at: performance.now() };
-    click = { x: p.x, y: p.y };
+
+  canvas.addEventListener('pointerdown', (e) => {
+    const p = toCanvas(e);
+    click = p;
     actions |= ACTION_CLICK;
   });
-  window.addEventListener('keydown', (event) => {
-    if (event.repeat) return;
-    if (event.code === 'Space' || event.code === 'Enter') {
+
+  window.addEventListener('keydown', (e) => {
+    if (e.repeat) return;
+    if (e.code === 'Space' || e.code === 'Enter') {
       actions |= ACTION_CONFIRM | ACTION_END_DAY;
-      event.preventDefault();
-    } else if (event.code === 'KeyP' || event.code === 'Escape') {
+      e.preventDefault();
+    } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
       actions |= ACTION_PAUSE;
-    } else if (event.code === 'KeyM') {
+    } else if (e.key === 'm' || e.key === 'M') {
       actions |= ACTION_MUTE;
-    } else if (TOOL_KEYS[event.code]) {
-      tool = TOOL_KEYS[event.code];
+    } else if (Object.hasOwn(TOOL_KEYS, e.key)) {
+      tool = TOOL_KEYS[e.key];
     }
   });
 
   return {
-    /** One-shot actions since the last call, then cleared. */
     takeActions() {
       const taken = actions;
       actions = 0;
       return taken;
     },
-    /** The last click point since the last call, then cleared. */
     takeClick() {
       const taken = click;
       click = null;
       return taken;
     },
-    /** A tool key pressed since the last call, then cleared. */
     takeTool() {
       const taken = tool;
       tool = null;
